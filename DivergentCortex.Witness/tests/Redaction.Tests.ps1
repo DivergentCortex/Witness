@@ -1,8 +1,7 @@
-# redaction cases shared with the divergent cortex python, typescript and shell loggers,
-# so every language logger produces identical text from the same input
+# shared cases keep every language logger identical
 
 BeforeDiscovery {
-    # windows powershell 5.1 passes a parsed json array down the pipeline as one object
+    # 5.1 sends a json array as one object
     $parsed = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'redaction_cases.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $RedactionCases = foreach ($case in $parsed) {
         @{ Name = $case.name; InputText = $case.input; Expected = $case.expected }
@@ -28,11 +27,32 @@ Describe 'ConvertTo-WitnessRedactedText' {
         $timer.Stop()
         $timer.Elapsed.TotalMilliseconds | Should -BeLessThan 2000
     }
+
+    It 'withholds the text instead of throwing when a pattern fails' {
+        # a timeout pattern forces the failure path
+        $actual = & $script:WitnessModule {
+            param($text)
+            # the first call builds the patterns
+            $null = ConvertTo-WitnessRedactedText -Text 'warm up'
+            $saved = $script:WitnessSecretValueRegex
+            $savedPath = $script:WitnessLogFilePath
+            $script:WitnessLogFilePath = $null
+            try {
+                $script:WitnessSecretValueRegex = [regex]::new('(a+)+$', [System.Text.RegularExpressions.RegexOptions]::None, [System.TimeSpan]::FromMilliseconds(1))
+                ConvertTo-WitnessRedactedText -Text $text
+            }
+            finally {
+                $script:WitnessSecretValueRegex = $saved
+                $script:WitnessLogFilePath = $savedPath
+            }
+        } (('a' * 40) + 'b')
+        $actual | Should -BeExactly '[REDACTION FAILED]'
+    }
 }
 
 Describe 'Write-Log redaction in the log file' {
     BeforeAll {
-        # the token is assembled here so the source holds no credential-shaped literal
+        # assembled here so the source holds no token
         $script:Token = 'ghp_' + 'A1b2C3d4E5f6G7h8I9j0'
         $script:LogPath = Join-Path $TestDrive 'redact.log'
         Initialize-Log -LogFilePath $script:LogPath -ScriptName 'RedactionTest' -Version '1.0' 6>$null

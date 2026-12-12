@@ -4,11 +4,10 @@
     Pester v5 test suite for DivergentCortex.Witness PowerShell module.
 
 .DESCRIPTION
-    Covers the public contract (Write-Log, Initialize-Log, Write-LogFinal) and
-    locks in the 11 code-review fixes as regression tests.
+    Covers the public contract of Write-Log, Initialize-Log and Finalize-Log,
+    with regression tests for rotation, cleanup, path resolution and level gating.
 
-    PS 5.1-syntax-safe: no ternary operators, no ?? / ??=, no v7-only constructs.
-    ASCII only throughout (slop-detector hook enforced).
+    Runs on Windows PowerShell 5.1 and PowerShell 7.
 
     Run: Invoke-Pester -Path ./tests/DivergentCortex.Witness.Tests.ps1 -Output Detailed
 #>
@@ -17,29 +16,25 @@
 param()
 
 BeforeAll {
-    # ---- Locate module manifest ----
     $script:ManifestPath = Join-Path $PSScriptRoot '..' 'DivergentCortex.Witness.psd1'
 
-    # ---- Log directory for all test log files (repo-local, gitignored) ----
+    # test logs stay inside the repo
     $script:TestTempDir = Join-Path $PSScriptRoot '..' 'logs' "WitnessTests_$PID"
     $script:TestTempDir = [System.IO.Path]::GetFullPath($script:TestTempDir)
     New-Item -Path $script:TestTempDir -ItemType Directory -Force | Out-Null
 
-    # ---- Import module fresh ----
-    # Remove any previously loaded copy first so tests start clean.
+    # drop any loaded copy so tests start clean
     if (Get-Module -Name DivergentCortex.Witness) {
         Remove-Module -Name DivergentCortex.Witness -Force -ErrorAction SilentlyContinue
     }
     Import-Module $script:ManifestPath -Force -ErrorAction Stop
 
-    # ---- Helper: extract CMTrace type= digit from a log line ----
     $script:GetTypeCode = {
         param([string]$Line)
         if ($Line -match 'type="(\d)"') { return $Matches[1] }
         return $null
     }
 
-    # ---- Helper: unique log file path inside temp dir ----
     $script:NewTestLogPath = {
         param([string]$Suffix = '')
         $randPart = [System.IO.Path]::GetRandomFileName() -replace '\.', ''
@@ -47,7 +42,6 @@ BeforeAll {
         return Join-Path $script:TestTempDir $name
     }
 
-    # ---- Helper: last non-empty line of a log file ----
     $script:GetLastLogLine = {
         param([string]$Path)
         $raw = Get-Content -Path $Path -Raw
@@ -58,9 +52,7 @@ BeforeAll {
         return $trimmed[$trimmed.Count - 1]
     }
 
-    # ---- CMTrace line regex (locked contract) ----
-    # Field order must be exactly: time, date, component, context, type, thread, file
-    # Build as a plain string; -Match accepts strings as regex patterns.
+    # field order is a locked contract
     $script:CMTraceRegex = (
         '^<!\[LOG\[.*\]LOG\]!>' +
         '<time="[^"]*" ' +
@@ -72,7 +64,7 @@ BeforeAll {
         'file="[^"]*">$'
     )
 
-    # Pattern for the time field value: local HH:mm:ss.fff, no UTC offset (deliberate operator preference)
+    # local time with no utc offset
     $script:TimeFieldRegex = 'time="(\d{2}:\d{2}:\d{2}\.\d{3})"'
 }
 
@@ -85,19 +77,15 @@ AfterAll {
     }
 }
 
-
-# ============================================================
-# DESCRIBE 1 - Module surface / export contract
-# ============================================================
 Describe 'Module import and export contract' {
 
     It 'imports cleanly from the .psd1 manifest without error' {
         { Import-Module $script:ManifestPath -Force -ErrorAction Stop } | Should -Not -Throw
     }
 
-    It 'exports exactly Write-Log, Initialize-Log, Write-LogFinal' {
+    It 'exports exactly Write-Log, Initialize-Log, Finalize-Log' {
         $exported = (Get-Module DivergentCortex.Witness).ExportedFunctions.Keys | Sort-Object
-        $expected = @('Initialize-Log', 'Write-Log', 'Write-LogFinal') | Sort-Object
+        $expected = @('Finalize-Log', 'Initialize-Log', 'Write-Log') | Sort-Object
         $exported | Should -Be $expected
     }
 
@@ -129,9 +117,6 @@ Describe 'Module import and export contract' {
     }
 }
 
-# ============================================================
-# DESCRIBE 2 - CMTrace line shape (field order lock)
-# ============================================================
 Describe 'CMTrace line shape' {
 
     BeforeEach {
@@ -156,8 +141,6 @@ Describe 'CMTrace line shape' {
 
         $line = & $script:GetLastLogLine -Path $logPath
         $line | Should -Not -BeNullOrEmpty
-        # Verify the message is enclosed in the CMTrace LOG delimiters
-        # Pattern: <![LOG[<msg>]LOG]!>
         $line | Should -Match '\[LOG\[wrap-check\]LOG\]'
     }
 
@@ -247,12 +230,8 @@ Describe 'CMTrace line shape' {
     }
 }
 
-# ============================================================
-# DESCRIBE 3 - Severity -> CMTrace type code mapping
-# ============================================================
 Describe 'Severity to CMTrace type code mapping' {
 
-    # Shared log setup
     BeforeEach {
         $script:SevLogPath = & $script:NewTestLogPath -Suffix '_sev'
         Initialize-Log -LogFilePath $script:SevLogPath -ScriptName 'PesterTest' -Version '0.0'
@@ -289,7 +268,7 @@ Describe 'Severity to CMTrace type code mapping' {
     }
 
     It 'Verbose maps to type 4' {
-        # Verbose is OFF by default. Enable logfile output for this type-code check only.
+        # verbose is off by default
         $Global:VerboseLogfile = $true
         try {
             Write-Log -Message 'verbose-test' -Logfile $script:SevLogPath -Severity Verbose -WriteBackToHost:$false
@@ -301,7 +280,7 @@ Describe 'Severity to CMTrace type code mapping' {
     }
 
     It 'Debug maps to type 5' {
-        # Debug is OFF by default. Enable logfile output for this type-code check only.
+        # debug is off by default
         $Global:DebugLogfile = $true
         try {
             Write-Log -Message 'debug-test' -Logfile $script:SevLogPath -Severity Debug -WriteBackToHost:$false
@@ -313,10 +292,6 @@ Describe 'Severity to CMTrace type code mapping' {
     }
 }
 
-# ============================================================
-# DESCRIBE 4 - ValidateSet regression: Success in both public functions
-# Write-LogFinal ValidateSet must include Success
-# ============================================================
 Describe 'ValidateSet regression - Success severity accepted by both public functions' {
 
     It 'Write-Log accepts -Severity Success without ParameterBindingValidationException' {
@@ -326,10 +301,10 @@ Describe 'ValidateSet regression - Success severity accepted by both public func
             Should -Not -Throw
     }
 
-    It 'Write-LogFinal accepts -Severity Success without ParameterBindingValidationException' {
+    It 'Finalize-Log accepts -Severity Success without ParameterBindingValidationException' {
         $logPath = & $script:NewTestLogPath -Suffix '_wlf_success'
         Initialize-Log -LogFilePath $logPath -ScriptName 'PesterTest' -Version '0.0'
-        { Write-LogFinal -Message 'final-success-bind' -Severity Success } |
+        { Finalize-Log -Message 'final-success-bind' -Severity Success } |
             Should -Not -Throw
     }
 
@@ -340,10 +315,10 @@ Describe 'ValidateSet regression - Success severity accepted by both public func
             Should -Not -Throw
     }
 
-    It 'Write-LogFinal accepts -Severity Information without ParameterBindingValidationException' {
+    It 'Finalize-Log accepts -Severity Information without ParameterBindingValidationException' {
         $logPath = & $script:NewTestLogPath -Suffix '_wlf_information'
         Initialize-Log -LogFilePath $logPath -ScriptName 'PesterTest' -Version '0.0'
-        { Write-LogFinal -Message 'final-information-bind' -Severity Information } |
+        { Finalize-Log -Message 'final-information-bind' -Severity Information } |
             Should -Not -Throw
     }
 
@@ -355,15 +330,12 @@ Describe 'ValidateSet regression - Success severity accepted by both public func
     }
 }
 
-# ============================================================
-# DESCRIBE 5 - Caller-scope path resolution
-# ============================================================
 Describe 'Caller-scope path resolution' {
 
     It 'Initialize-Log with no -LogFilePath reads $LogFilePath from caller scope' {
         $callerLogPath = & $script:NewTestLogPath -Suffix '_caller_scope'
 
-        # Set LogFilePath in this (test) scope - simulates the dot-source-era pattern.
+        # the old dot-source pattern
         $LogFilePath = $callerLogPath
 
         { Initialize-Log -ScriptName 'CallerScopeTest' -Version '0.0' } | Should -Not -Throw
@@ -382,24 +354,19 @@ Describe 'Caller-scope path resolution' {
     }
 
     It 'explicit -LogFilePath parameter sets the module-scope path used by subsequent Write-Log calls' {
-        # This test verifies that Initialize-Log -LogFilePath stores the path and
-        # subsequent Write-Log calls (with no explicit -Logfile) use that stored path.
-        # No caller-scope $LogFilePath is set here so the module-scope path wins.
+        # no caller scope path so module path wins
         $firstLogPath    = & $script:NewTestLogPath -Suffix '_scope_first'
         $explicitLogPath = & $script:NewTestLogPath -Suffix '_scope_override'
 
-        # Establish a first path
         Initialize-Log -LogFilePath $firstLogPath -ScriptName 'FirstTest' -Version '0.0'
         Write-Log -Message 'first-msg' -Severity Info -WriteBackToHost:$false
 
-        # Now switch to explicit path - module-scope path updates
         Initialize-Log -LogFilePath $explicitLogPath -ScriptName 'OverrideTest' -Version '0.0'
         Write-Log -Message 'override-msg' -Severity Info -WriteBackToHost:$false
 
         Test-Path $explicitLogPath | Should -Be $true
         $content = Get-Content -Path $explicitLogPath -Raw
         $content | Should -Match 'override-msg'
-        # The first path should NOT contain override-msg
         $firstContent = Get-Content -Path $firstLogPath -Raw
         $firstContent | Should -Not -Match 'override-msg'
     }
@@ -416,14 +383,11 @@ Describe 'Caller-scope path resolution' {
     }
 
     It 'Write-Log does not throw when no path is available in any layer and writes no file' {
-        # Temporarily clear module-scope path by importing a fresh module copy,
-        # which starts with $script:WitnessLogFilePath = $null.
-        # We test by calling Write-Log with no Logfile param and no $LogFilePath in scope.
         if (Get-Variable -Name LogFilePath -Scope 0 -ErrorAction SilentlyContinue) {
             Remove-Variable -Name LogFilePath -Scope 0 -ErrorAction SilentlyContinue
         }
 
-        # Reload module so module-scope state is cleared (WitnessLogFilePath starts null)
+        # a fresh import clears the module path
         Remove-Module DivergentCortex.Witness -Force -ErrorAction SilentlyContinue
         Import-Module $script:ManifestPath -Force -ErrorAction Stop
 
@@ -442,19 +406,15 @@ Describe 'Caller-scope path resolution' {
         $errWriter.ToString() | Should -Match 'no log file path set' `
             -Because 'with no usable log file the failure line goes to the error stream'
 
-        # Restore module for subsequent tests
+        # reload for the tests that follow
         Remove-Module DivergentCortex.Witness -Force -ErrorAction SilentlyContinue
         Import-Module $script:ManifestPath -Force -ErrorAction Stop
     }
 }
 
-# ============================================================
-# DESCRIBE 6 - Single cleanup per session / sentinel lifecycle
-# ============================================================
 Describe 'Single cleanup per session - sentinel lifecycle' {
 
-    It 'cleanup runs at most once per session when both Write-Log and Write-LogFinal are called' {
-        # Create an aged log file in the test dir that Clear-LogFile would delete.
+    It 'cleanup runs at most once per session when both Write-Log and Finalize-Log are called' {
         $randPart      = [System.IO.Path]::GetRandomFileName() -replace '\.', ''
         $cleanupLogDir = Join-Path $script:TestTempDir "cleanup_session_$randPart"
         New-Item -Path $cleanupLogDir -ItemType Directory -Force | Out-Null
@@ -462,31 +422,28 @@ Describe 'Single cleanup per session - sentinel lifecycle' {
         $activeLog = Join-Path $cleanupLogDir 'active.log'
         $agedLog   = Join-Path $cleanupLogDir 'aged.log'
 
-        # Touch aged log and backdate it beyond MaxAgeDays (default 7)
+        # older than the seven day default
         Set-Content -Path $agedLog -Value 'old content'
         (Get-Item $agedLog).LastWriteTime = (Get-Date).AddDays(-10)
 
         Initialize-Log -LogFilePath $activeLog -ScriptName 'CleanupTest' -Version '0.0'
 
-        # Write-Log auto-cleanup fires on first write (sets sentinel)
+        # first write runs cleanup and sets the sentinel
         Write-Log -Message 'first write' -Logfile $activeLog -Severity Info -WriteBackToHost:$false
 
-        # The aged file should be gone now (cleanup ran)
         $agedExists = Test-Path $agedLog
 
-        # Write-LogFinal should NOT run cleanup again (sentinel is set)
-        # We verify by creating a second aged file; it should survive Write-LogFinal
+        # a second aged file must survive Finalize-Log
         $agedLog2 = Join-Path $cleanupLogDir 'aged2.log'
         Set-Content -Path $agedLog2 -Value 'old content 2'
         (Get-Item $agedLog2).LastWriteTime = (Get-Date).AddDays(-10)
 
-        Write-LogFinal -Message 'final write'
+        Finalize-Log -Message 'final write'
 
         $aged2Exists = Test-Path $agedLog2
 
-        # First cleanup ran (aged file gone)
         $agedExists  | Should -Be $false
-        # Second cleanup did NOT run (sentinel blocked it), so aged2 still present
+        # the sentinel blocked a second cleanup
         $aged2Exists | Should -Be $true
     }
 
@@ -497,31 +454,25 @@ Describe 'Single cleanup per session - sentinel lifecycle' {
 
         $activeLog = Join-Path $cleanupLogDir 'active.log'
 
-        # First session
         Initialize-Log -LogFilePath $activeLog -ScriptName 'ResetTest' -Version '0.0'
         Write-Log -Message 'session1' -Logfile $activeLog -Severity Info -WriteBackToHost:$false
-        Write-LogFinal -Message 'session1 final'
+        Finalize-Log -Message 'session1 final'
 
-        # Add a new aged file - should be cleaned on the next session's first write
+        # the next session should delete this file
         $newAgedLog = Join-Path $cleanupLogDir 'new_aged.log'
         Set-Content -Path $newAgedLog -Value 'newer old content'
         (Get-Item $newAgedLog).LastWriteTime = (Get-Date).AddDays(-10)
 
-        # Second Initialize-Log call - resets cleanup sentinel
+        # a second Initialize-Log resets the sentinel
         $activeLog2 = Join-Path $cleanupLogDir 'active2.log'
         Initialize-Log -LogFilePath $activeLog2 -ScriptName 'ResetTest2' -Version '0.0'
 
-        # First write of the new session should trigger cleanup
         Write-Log -Message 'session2' -Logfile $activeLog2 -Severity Info -WriteBackToHost:$false
 
-        # New aged file should be gone (sentinel was reset by Initialize-Log)
         Test-Path $newAgedLog | Should -Be $false
     }
 }
 
-# ============================================================
-# DESCRIBE 7 - Line endings consistency
-# ============================================================
 Describe 'Line ending consistency' {
 
     It 'all lines in a log file use the same newline convention (no mixed CRLF/LF)' {
@@ -535,11 +486,9 @@ Describe 'Line ending consistency' {
         $bytes   = [System.IO.File]::ReadAllBytes($logPath)
         $content = [System.Text.Encoding]::UTF8.GetString($bytes)
 
-        # Count CRLF and standalone LF occurrences
         $crlfCount = ([regex]::Matches($content, "`r`n")).Count
         $lfCount   = ([regex]::Matches($content, "(?<!`r)`n")).Count
 
-        # One convention must dominate; the other must be zero
         $mixed = ($crlfCount -gt 0) -and ($lfCount -gt 0)
         $mixed | Should -Be $false -Because 'log file must not mix CRLF and LF line endings'
     }
@@ -558,9 +507,6 @@ Describe 'Line ending consistency' {
     }
 }
 
-# ============================================================
-# DESCRIBE 8 - Timestamp time= field format (local HH:mm:ss.fff, no UTC offset)
-# ============================================================
 Describe 'Timestamp time= field format' {
 
     It 'time= value matches local HH:mm:ss.fff with no UTC offset suffix' {
@@ -569,7 +515,7 @@ Describe 'Timestamp time= field format' {
         Write-Log -Message 'ts-fmt' -Logfile $logPath -Severity Info -WriteBackToHost:$false
 
         $line = & $script:GetLastLogLine -Path $logPath
-        # time= field: exactly HH:mm:ss.fff, closing quote immediately after milliseconds
+        # the closing quote follows the milliseconds
         $line | Should -Match 'time="\d{2}:\d{2}:\d{2}\.\d{3}"'
     }
 
@@ -579,7 +525,6 @@ Describe 'Timestamp time= field format' {
         Write-Log -Message 'ts-ms' -Logfile $logPath -Severity Info -WriteBackToHost:$false
 
         $line = & $script:GetLastLogLine -Path $logPath
-        # Extract the time= value and check the .fff portion
         if ($line -match 'time="(\d{2}:\d{2}:\d{2}\.\d+)') {
             $timePart = $Matches[1]
             $dotIdx   = $timePart.IndexOf('.')
@@ -601,9 +546,6 @@ Describe 'Timestamp time= field format' {
     }
 }
 
-# ============================================================
-# DESCRIBE 9 - Public function behavioral contracts
-# ============================================================
 Describe 'Write-Log behavioral contract' {
 
     It 'requires -Message parameter' {
@@ -627,7 +569,6 @@ Describe 'Write-Log behavioral contract' {
         $randSub = [System.IO.Path]::GetRandomFileName() -replace '\.', ''
         $subDir  = Join-Path $script:TestTempDir "subdir_$randSub"
         $logPath = Join-Path $subDir 'auto_create.log'
-        # Directory does not exist yet
 
         Initialize-Log -LogFilePath $logPath -ScriptName 'DirCreate' -Version '0.0'
         Test-Path $subDir | Should -Be $true
@@ -694,16 +635,16 @@ Describe 'Initialize-Log behavioral contract' {
         }
         $errWriter.ToString() | Should -Match 'no log file path provided'
 
-        # Restore
+        # reload for the tests that follow
         Remove-Module DivergentCortex.Witness -Force -ErrorAction SilentlyContinue
         Import-Module $script:ManifestPath -Force -ErrorAction Stop
     }
 }
 
-Describe 'Write-LogFinal behavioral contract' {
+Describe 'Finalize-Log behavioral contract' {
 
     It 'requires -Message parameter' {
-        $cmd   = Get-Command Write-LogFinal
+        $cmd   = Get-Command Finalize-Log
         $param = $cmd.Parameters['Message']
         $param.Attributes | Where-Object { $_ -is [System.Management.Automation.ParameterAttribute] -and $_.Mandatory } |
             Should -Not -BeNullOrEmpty
@@ -713,7 +654,7 @@ Describe 'Write-LogFinal behavioral contract' {
         $logPath = & $script:NewTestLogPath -Suffix '_wlf_msg'
         Initialize-Log -LogFilePath $logPath -ScriptName 'FinalTest' -Version '0.0'
         $finalMsg = 'script-complete-sentinel'
-        Write-LogFinal -Message $finalMsg -Severity Info
+        Finalize-Log -Message $finalMsg -Severity Info
         $content = Get-Content -Path $logPath -Raw
         $content | Should -Match ([regex]::Escape($finalMsg))
     }
@@ -722,17 +663,14 @@ Describe 'Write-LogFinal behavioral contract' {
         $logPath = & $script:NewTestLogPath -Suffix '_wlf_nothrow'
         Initialize-Log -LogFilePath $logPath -ScriptName 'NoThrowTest' -Version '0.0'
         Write-Log -Message 'pre-final' -Logfile $logPath -Severity Info -WriteBackToHost:$false
-        { Write-LogFinal -Message 'done' -Severity Info } | Should -Not -Throw
+        { Finalize-Log -Message 'done' -Severity Info } | Should -Not -Throw
     }
 }
 
-# ============================================================
-# DESCRIBE 10 - Global:LogFilePath back-compat fallback
-# ============================================================
 Describe 'Global LogFilePath fallback (back-compat)' {
 
     It 'Write-Log uses $Global:LogFilePath when no other source provides a path' {
-        # Reload module to clear module-scope path
+        # a fresh import clears the module path
         Remove-Module DivergentCortex.Witness -Force -ErrorAction SilentlyContinue
         Import-Module $script:ManifestPath -Force -ErrorAction Stop
 
@@ -749,112 +687,91 @@ Describe 'Global LogFilePath fallback (back-compat)' {
     }
 }
 
-# ============================================================
-# DESCRIBE 11 - Config-aware retention: Write-LogFinal passes MaxAgeDays
-# Write-LogFinal must not call Clear-LogFile with no -MaxAgeDays, which would
-# silently use the default 7 days while Write-Log honors the configured value.
-# Both paths must apply the same retention policy.
-# ============================================================
-Describe 'Config-aware retention - Write-LogFinal honors MaxAgeDays' {
+# both cleanup paths share one retention policy
+Describe 'Config-aware retention - Finalize-Log honors MaxAgeDays' {
 
-    It 'Write-LogFinal respects $Global:WriteLogMaxAgeDays when performing cleanup' {
+    It 'Finalize-Log respects $Global:WriteLogMaxAgeDays when performing cleanup' {
         $randPart     = [System.IO.Path]::GetRandomFileName() -replace '\.', ''
         $cleanupDir   = Join-Path $script:TestTempDir "cleanup_maxage_$randPart"
         New-Item -Path $cleanupDir -ItemType Directory -Force | Out-Null
 
         $activeLog = Join-Path $cleanupDir 'active.log'
 
-        # Use a custom retention: 30 days (well above the default 7).
-        # An aged file that is 10 days old should SURVIVE (older than 7 but younger than 30).
+        # a ten day file survives thirty day retention
         $Global:WriteLogMaxAgeDays = 30
 
         try {
             Initialize-Log -LogFilePath $activeLog -ScriptName 'MaxAgeTest' -Version '0.0'
 
-            # Let Write-Log auto-cleanup fire and set the sentinel (10-day file survives at 30d).
             $survivingLog = Join-Path $cleanupDir 'ten_days_old.log'
             Set-Content -Path $survivingLog -Value 'should survive at 30d retention'
             (Get-Item $survivingLog).LastWriteTime = (Get-Date).AddDays(-10)
 
-            # First Write-Log triggers auto-cleanup with MaxAgeDays=30; file should survive.
+            # the first write runs cleanup
             Write-Log -Message 'auto-cleanup-check' -Logfile $activeLog -Severity Info -WriteBackToHost:$false
 
             $survivedAutoCleanup = Test-Path $survivingLog
 
-            # Now reset sentinel to allow Write-LogFinal to run its own cleanup.
-            # This simulates the case where auto-cleanup did not run but Write-LogFinal does.
-            # Directly manipulate the module's state via the module scope.
+            # reset the sentinel so Finalize-Log cleans
             $mod = Get-Module DivergentCortex.Witness
             & $mod { $script:WitnessCleanupRan = $false }
 
-            # Place a new 10-day-old file for Write-LogFinal to evaluate.
             $survivingLog2 = Join-Path $cleanupDir 'ten_days_old_2.log'
             Set-Content -Path $survivingLog2 -Value 'should also survive at 30d retention'
             (Get-Item $survivingLog2).LastWriteTime = (Get-Date).AddDays(-10)
 
-            Write-LogFinal -Message 'final-maxage-check'
+            Finalize-Log -Message 'final-maxage-check'
 
             $survivedFinalCleanup = Test-Path $survivingLog2
 
-            # Both files should survive because MaxAgeDays=30 > 10 days old.
             $survivedAutoCleanup  | Should -Be $true  -Because '10-day file is younger than 30-day retention'
-            $survivedFinalCleanup | Should -Be $true  -Because 'Write-LogFinal must honor $Global:WriteLogMaxAgeDays=30'
+            $survivedFinalCleanup | Should -Be $true  -Because 'Finalize-Log must honor $Global:WriteLogMaxAgeDays=30'
         } finally {
             Remove-Variable -Name WriteLogMaxAgeDays -Scope Global -ErrorAction SilentlyContinue
         }
     }
 
-    It 'Write-LogFinal with default MaxAgeDays removes files older than 7 days' {
+    It 'Finalize-Log with default MaxAgeDays removes files older than 7 days' {
         $randPart   = [System.IO.Path]::GetRandomFileName() -replace '\.', ''
         $cleanupDir = Join-Path $script:TestTempDir "cleanup_default_$randPart"
         New-Item -Path $cleanupDir -ItemType Directory -Force | Out-Null
 
         $activeLog = Join-Path $cleanupDir 'active.log'
 
-        # No $Global:WriteLogMaxAgeDays - module default of 7 applies.
+        # the seven day module default applies
         if (Test-Path Variable:Global:WriteLogMaxAgeDays) {
             Remove-Variable -Name WriteLogMaxAgeDays -Scope Global -ErrorAction SilentlyContinue
         }
 
         Initialize-Log -LogFilePath $activeLog -ScriptName 'DefaultMaxAgeTest' -Version '0.0'
 
-        # Place a 10-day-old file. Default 7d retention -> should be deleted.
         $expiredLog = Join-Path $cleanupDir 'expired.log'
         Set-Content -Path $expiredLog -Value 'should be deleted at 7d retention'
         (Get-Item $expiredLog).LastWriteTime = (Get-Date).AddDays(-10)
 
-        # Let auto-cleanup run on first Write-Log (sets sentinel).
         Write-Log -Message 'auto' -Logfile $activeLog -Severity Info -WriteBackToHost:$false
         $deletedByAutoCleanup = -not (Test-Path $expiredLog)
 
         if (-not $deletedByAutoCleanup) {
-            # Auto-cleanup did not run (sentinel already set from outer test sharing state).
-            # Reset sentinel and try Write-LogFinal path.
+            # an earlier test left the sentinel set
             $mod = Get-Module DivergentCortex.Witness
             & $mod { $script:WitnessCleanupRan = $false }
 
-            # Re-create the expired file since cleanup may have already run.
             Set-Content -Path $expiredLog -Value 'expired content restored'
             (Get-Item $expiredLog).LastWriteTime = (Get-Date).AddDays(-10)
 
-            Write-LogFinal -Message 'final-default-maxage'
+            Finalize-Log -Message 'final-default-maxage'
             $deletedByFinalCleanup = -not (Test-Path $expiredLog)
-            $deletedByFinalCleanup | Should -Be $true -Because 'Write-LogFinal default MaxAgeDays=7 should delete 10-day-old file'
+            $deletedByFinalCleanup | Should -Be $true -Because 'Finalize-Log default MaxAgeDays=7 should delete 10-day-old file'
         } else {
             $deletedByAutoCleanup | Should -Be $true -Because 'auto-cleanup default MaxAgeDays=7 should delete 10-day-old file'
         }
     }
 }
 
-# ============================================================
-# DESCRIBE 12 - Debug/Verbose log-level gating matrix
-# Regression: module defaults were $true (always emit) instead of $false (quiet by default).
-# Each cell: OFF -> suppressed on both surfaces; ON -> appears; console/file independent.
-# ============================================================
 Describe 'Debug and Verbose level gating matrix' {
 
     BeforeEach {
-        # Guarantee a clean state: remove all four Global overrides before each test.
         Remove-Variable -Name VerboseConsole -Scope Global -ErrorAction SilentlyContinue
         Remove-Variable -Name VerboseLogfile -Scope Global -ErrorAction SilentlyContinue
         Remove-Variable -Name DebugConsole   -Scope Global -ErrorAction SilentlyContinue
@@ -867,8 +784,6 @@ Describe 'Debug and Verbose level gating matrix' {
         Remove-Variable -Name DebugConsole   -Scope Global -ErrorAction SilentlyContinue
         Remove-Variable -Name DebugLogfile   -Scope Global -ErrorAction SilentlyContinue
     }
-
-    # -- Default state verification --
 
     It 'module defaults: Debug logfile OFF - Write-Log -Severity Debug writes nothing to log file' {
         $logPath = & $script:NewTestLogPath -Suffix '_dbg_default_off'
@@ -892,8 +807,6 @@ Describe 'Debug and Verbose level gating matrix' {
         $afterSize | Should -Be $beforeSize -Because 'Verbose is OFF by default; logfile must not grow'
     }
 
-    # -- Logfile gate ON --
-
     It 'Debug logfile ON ($Global:DebugLogfile=$true) - message appears in log file' {
         $logPath = & $script:NewTestLogPath -Suffix '_dbg_file_on'
         Initialize-Log -LogFilePath $logPath -ScriptName 'GatingTest' -Version '0.0'
@@ -916,27 +829,21 @@ Describe 'Debug and Verbose level gating matrix' {
         $content | Should -Match 'verbose-file-on-sentinel'
     }
 
-    # -- Console/file independence: file ON, console OFF --
-
     It 'Debug: logfile=ON console=OFF - message in log file, console suppressed' {
         $logPath = & $script:NewTestLogPath -Suffix '_dbg_file_on_con_off'
         Initialize-Log -LogFilePath $logPath -ScriptName 'GatingTest' -Version '0.0'
         $Global:DebugLogfile   = $true
         $Global:DebugConsole   = $false
 
-        # Capture console output - should be empty because DebugConsole=OFF.
         $consoleOut = & {
             $captured = $null
             $captured = Write-Log -Message 'dbg-file-yes-con-no' -Logfile $logPath -Severity Debug -WriteBackToHost:$true 6>&1 4>&1 3>&1 2>&1
             $captured
         }
 
-        # File should contain the entry.
+        # 5.1 cannot capture host output here
         $content = Get-Content -Path $logPath -Raw
         $content | Should -Match 'dbg-file-yes-con-no'
-
-        # Console (Write-Host) output cannot be reliably captured in PS5.1 via stream redirect,
-        # so we verify the file gate only here. The console gate is verified by the inverse test.
     }
 
     It 'Debug: logfile=OFF console=ON - log file empty, no throw' {
@@ -947,7 +854,6 @@ Describe 'Debug and Verbose level gating matrix' {
         $Global:DebugLogfile   = $false
         $Global:DebugConsole   = $true
 
-        # Write-BackToHost:$false so console output does not interfere with test runner.
         Write-Log -Message 'dbg-con-yes-file-no' -Logfile $logPath -Severity Debug -WriteBackToHost:$false
 
         $afterSize = (Get-Item $logPath).Length
@@ -980,12 +886,9 @@ Describe 'Debug and Verbose level gating matrix' {
         $afterSize | Should -Be $beforeSize -Because 'VerboseLogfile=OFF must suppress logfile write'
     }
 
-    # -- Both ON: normal Info message always passes (control / non-regression) --
-
     It 'Info severity always writes to logfile regardless of Debug/Verbose flags' {
         $logPath = & $script:NewTestLogPath -Suffix '_info_always'
         Initialize-Log -LogFilePath $logPath -ScriptName 'GatingTest' -Version '0.0'
-        # All debug/verbose switches OFF (default); info must still write.
 
         Write-Log -Message 'info-always-present' -Logfile $logPath -Severity Info -WriteBackToHost:$false
 
@@ -995,31 +898,10 @@ Describe 'Debug and Verbose level gating matrix' {
 }
 
 
-# ============================================================
-# DESCRIBE 9 - Native PowerShell debug/verbose preference gate
-# ============================================================
-# These tests lock in the behavior added in 2026-06: Write-Log must honor
-# the standard PowerShell preference variables ($DebugPreference,
-# $VerbosePreference) as the master "on" switch for debug/verbose output,
-# so consumers who run their scripts or functions with -Debug or -Verbose
-# get Write-Log output automatically, with no custom flags required.
-#
-# Test (a) - CASCADE: a parent advanced function invoked with -Debug/-Verbose
-#   causes Write-Log to emit to the log file. This is the primary behavior.
-#
-# Test (b) - PREFERENCE IN SCOPE: setting $DebugPreference / $VerbosePreference
-#   directly to 'Continue' in the calling scope causes output.
-#
-# Test (c) - DEFAULT QUIET: with no preference set and no $Global flags,
-#   Debug and Verbose produce nothing.
-#
-# Test (d) - BACK-COMPAT: $Global:DebugConsole/$Global:DebugLogfile still work.
-#
-# PS 5.1-safe: no ternary operators, no ?? syntax. ASCII only.
+# preference variables are the master switch
 Describe 'Native debug/verbose preference gate' {
 
     BeforeEach {
-        # Clear all global override flags before every test so tests are isolated.
         if (Test-Path Variable:Global:DebugConsole)   { Remove-Variable -Name DebugConsole   -Scope Global -ErrorAction SilentlyContinue }
         if (Test-Path Variable:Global:DebugLogfile)   { Remove-Variable -Name DebugLogfile   -Scope Global -ErrorAction SilentlyContinue }
         if (Test-Path Variable:Global:VerboseConsole) { Remove-Variable -Name VerboseConsole -Scope Global -ErrorAction SilentlyContinue }
@@ -1027,7 +909,6 @@ Describe 'Native debug/verbose preference gate' {
     }
 
     AfterEach {
-        # Restore preference variables to their silent defaults after each test.
         $DebugPreference   = 'SilentlyContinue'
         $VerbosePreference = 'SilentlyContinue'
         if (Test-Path Variable:Global:DebugConsole)   { Remove-Variable -Name DebugConsole   -Scope Global -ErrorAction SilentlyContinue }
@@ -1036,24 +917,10 @@ Describe 'Native debug/verbose preference gate' {
         if (Test-Path Variable:Global:VerboseLogfile) { Remove-Variable -Name VerboseLogfile -Scope Global -ErrorAction SilentlyContinue }
     }
 
-    # ------------------------------------------------------------------
-    # (a) CASCADE: parent advanced function with -Debug propagates into Write-Log
-    # ------------------------------------------------------------------
-    # PowerShell preference variables propagate down the call stack through advanced
-    # functions. When a parent advanced function is invoked with -Debug, PowerShell
-    # sets $DebugPreference = 'Continue' for that call frame. Because Write-Log is
-    # also an advanced function ([CmdletBinding()]) that reads $DebugPreference, it
-    # sees the propagated value and emits the debug entry.
-    #
-    # The parent function must be declared with [CmdletBinding()] - this is what
-    # makes PowerShell propagate preference variables into its scope. A plain
-    # function does NOT propagate them.
-
     It '(a) cascade: parent advanced function called with -Debug causes Write-Log Debug to emit to log' {
         $logPath = & $script:NewTestLogPath -Suffix '_cascade_debug'
 
-        # Declare a parent advanced function that calls Write-Log.
-        # [CmdletBinding()] is required for preference propagation.
+        # only advanced functions pass preferences down
         function Invoke-CascadeDebugTest {
             [CmdletBinding()]
             param([string]$LogPath)
@@ -1061,8 +928,6 @@ Describe 'Native debug/verbose preference gate' {
             Write-Log -Message 'cascade-debug-message' -Logfile $LogPath -Severity Debug -WriteBackToHost:$false
         }
 
-        # Invoke with -Debug. PowerShell sets $DebugPreference = 'Continue' for this
-        # call frame and all advanced functions called from it, including Write-Log.
         Invoke-CascadeDebugTest -LogPath $logPath -Debug
 
         $content = Get-Content -Path $logPath -Raw
@@ -1084,10 +949,6 @@ Describe 'Native debug/verbose preference gate' {
         $content = Get-Content -Path $logPath -Raw
         $content | Should -Match 'cascade-verbose-message' -Because 'parent -Verbose flag must propagate $VerbosePreference into Write-Log so the verbose entry is emitted'
     }
-
-    # ------------------------------------------------------------------
-    # (b) PREFERENCE IN SCOPE: direct $DebugPreference / $VerbosePreference assignment
-    # ------------------------------------------------------------------
 
     It '(b) $DebugPreference = Continue in scope causes Write-Log Debug to emit to log' {
         $logPath = & $script:NewTestLogPath -Suffix '_pref_debug'
@@ -1111,16 +972,11 @@ Describe 'Native debug/verbose preference gate' {
         $content | Should -Match 'pref-verbose-message' -Because '$VerbosePreference = Continue must enable the verbose gate in Write-Log'
     }
 
-    # ------------------------------------------------------------------
-    # (c) DEFAULT QUIET: no preference set, no global flags -> nothing emitted
-    # ------------------------------------------------------------------
-
     It '(c) default quiet: Write-Log Debug with no preference and no global flags emits nothing to log' {
         $logPath = & $script:NewTestLogPath -Suffix '_quiet_debug'
         Initialize-Log -LogFilePath $logPath -ScriptName 'QuietTest' -Version '0.0'
         $bannerSize = (Get-Item $logPath).Length
 
-        # $DebugPreference is 'SilentlyContinue' by default; no $Global:DebugLogfile set.
         Write-Log -Message 'quiet-debug-should-not-appear' -Logfile $logPath -Severity Debug -WriteBackToHost:$false
 
         $afterSize = (Get-Item $logPath).Length
@@ -1137,10 +993,6 @@ Describe 'Native debug/verbose preference gate' {
         $afterSize = (Get-Item $logPath).Length
         $afterSize | Should -Be $bannerSize -Because 'Verbose with SilentlyContinue preference and no global flags must produce no log file output'
     }
-
-    # ------------------------------------------------------------------
-    # (d) BACK-COMPAT: $Global:DebugLogfile / $Global:DebugConsole still work
-    # ------------------------------------------------------------------
 
     It '(d) back-compat: $Global:DebugLogfile = $true writes Debug to log even with no preference set' {
         $logPath = & $script:NewTestLogPath -Suffix '_compat_debug_logfile'
@@ -1170,7 +1022,6 @@ Describe 'Native debug/verbose preference gate' {
         $bannerSize = (Get-Item $logPath).Length
 
         $Global:DebugConsole = $true
-        # DebugLogfile is NOT set; WriteBackToHost:$false suppresses console output in test.
         Write-Log -Message 'compat-debug-console-only' -Logfile $logPath -Severity Debug -WriteBackToHost:$false
 
         $afterSize = (Get-Item $logPath).Length
@@ -1179,18 +1030,8 @@ Describe 'Native debug/verbose preference gate' {
 }
 
 
-# ============================================================
-# DESCRIBE 13 - Log rotation (Fix #1 regression + happy path)
-# (a) A log exceeding MaxSizeMB is renamed to _r01 and a new active file starts.
-# (b) REGRESSION: when Rename-Item fails, the original log is NOT truncated/lost.
-# (c) REGRESSION (Fix #3): a function whose name contains 'ps1' as a substring
-#     (e.g. Invoke-Ps1Migration) still logs the correct component name.
-# ============================================================
 Describe 'Log rotation and component detection regressions' {
 
-    # ------------------------------------------------------------------
-    # (a) Happy path: log exceeding MaxSizeMB rotates to _r01
-    # ------------------------------------------------------------------
     It '(a) rotation happy path: log >= MaxSizeMB is renamed _r01 and new active file starts' {
         $randPart  = [System.IO.Path]::GetRandomFileName() -replace '\.', ''
         $rotDir    = Join-Path $script:TestTempDir "rotation_happy_$randPart"
@@ -1199,28 +1040,22 @@ Describe 'Log rotation and component detection regressions' {
         $logPath = Join-Path $rotDir 'active.log'
         Initialize-Log -LogFilePath $logPath -ScriptName 'RotationTest' -Version '0.0'
 
-        # Set a tiny MaxSizeMB so the next write triggers rotation.
-        # The banner is already written, so pad the file to exceed 0.001 MB (1 KB).
+        # a tiny limit forces rotation
         $Global:WriteLogMaxSizeMB = 0.001
 
         try {
-            # Pad the log past the threshold using raw file append so Write-Log sees it as oversized.
-            $padding = 'x' * 1100  # >1 KB
+            $padding = 'x' * 1100  # over one kilobyte
             [System.IO.File]::AppendAllText($logPath, $padding)
 
-            # This write should trigger rotation.
             Write-Log -Message 'post-rotation-message' -Logfile $logPath -Severity Info -WriteBackToHost:$false
 
-            # The archive _r01 file must exist.
             $base       = [System.IO.Path]::GetFileNameWithoutExtension($logPath)
             $ext        = [System.IO.Path]::GetExtension($logPath)
             $archivePath = Join-Path $rotDir "${base}_r01${ext}"
             Test-Path $archivePath | Should -Be $true -Because 'oversized log must be renamed to _r01 archive'
 
-            # The active log must exist (rotation notice + new entry).
             Test-Path $logPath | Should -Be $true -Because 'new active log file must be created after rotation'
 
-            # New active log must contain the rotation notice and the post-rotation message.
             $content = Get-Content -Path $logPath -Raw
             $content | Should -Match 'LOG ROTATION'      -Because 'rotation notice must be first line of new log'
             $content | Should -Match 'post-rotation-message' -Because 'new entry must follow the rotation notice'
@@ -1230,14 +1065,6 @@ Describe 'Log rotation and component detection regressions' {
         }
     }
 
-    # ------------------------------------------------------------------
-    # (b) REGRESSION Fix #1: rename failure must NOT truncate original log
-    # ------------------------------------------------------------------
-    # Simulate a failed Rename-Item by making the containing directory
-    # read-only so the OS cannot create the archive name (rename on Linux
-    # requires write permission on the directory). After the test, restore
-    # directory permissions. The sentinel in the original file must survive.
-    # PS 5.1-safe: no ternary, no ?? syntax.
     It '(b) regression Fix1: rename failure does not truncate original log (no data loss)' {
         $randPart  = [System.IO.Path]::GetRandomFileName() -replace '\.', ''
         $rotDir    = Join-Path $script:TestTempDir "rotation_fail_$randPart"
@@ -1247,39 +1074,32 @@ Describe 'Log rotation and component detection regressions' {
         $sentinelMsg = 'UNIQUE-SENTINEL-DO-NOT-LOSE'
         [System.IO.File]::WriteAllText($logPath, "$sentinelMsg`n")
 
-        # Pad past the tiny rotation threshold so Write-Log attempts rotation.
         $Global:WriteLogMaxSizeMB = 0.001
         [System.IO.File]::AppendAllText($logPath, ('x' * 1100))
 
-        # Make the directory read-only so Rename-Item (which needs write+exec on the
-        # directory to add a new directory entry) will fail on Linux.
+        # a read only folder makes the rename fail
         try {
             chmod 0555 $rotDir
         }
         catch {
-            # chmod unavailable - skip rather than give a false result.
+            # no chmod so skip instead of guessing
             Set-ItResult -Skipped -Because 'chmod not available on this platform'
             return
         }
 
         try {
-            # This triggers rotation. Rename-Item will fail (read-only dir).
-            # Fix #1: WriteAllText must NOT run when $renamed is $false.
-            # Suppress the expected Write-Warning from the rotation block.
+            # the failed rename must not truncate the log
             Write-Log -Message 'after-failed-rotation' -Logfile $logPath -Severity Info -WriteBackToHost:$false 3>$null
         }
         catch {
-            # Catch any residual error from Write-Log (e.g. file write blocked too).
+            # a blocked write is not the failure under test
         }
         finally {
-            # Restore directory permissions before assertions so cleanup can run.
+            # restore permissions so cleanup can run
             chmod 0755 $rotDir
             Remove-Variable -Name WriteLogMaxSizeMB -Scope Global -ErrorAction SilentlyContinue
         }
 
-        # The active log must still contain the sentinel.
-        # If Fix #1 were absent, WriteAllText would have been called in Create mode
-        # and would have replaced all content with the rotation notice only.
         $contentAfter = Get-Content -Path $logPath -Raw
         $contentAfter | Should -Match ([regex]::Escape($sentinelMsg)) `
             -Because 'rotation rename failure must not truncate or destroy existing log content (Fix #1)'
@@ -1287,17 +1107,11 @@ Describe 'Log rotation and component detection regressions' {
         Test-Path $logPath | Should -Be $true -Because 'active log file must still exist after failed rotation'
     }
 
-    # ------------------------------------------------------------------
-    # (c) REGRESSION Fix #3: function name containing 'ps1' as substring
-    #     must not be misidentified as a script file
-    # ------------------------------------------------------------------
     It '(c) regression Fix3: function named Invoke-Ps1Migration uses its own name as component, not Unknown' {
         $logPath = & $script:NewTestLogPath -Suffix '_component_ps1name'
         Initialize-Log -LogFilePath $logPath -ScriptName 'ComponentTest' -Version '0.0'
 
-        # Define a function whose name contains 'ps1' as a substring (not as an extension).
-        # Before Fix #3, the check was -notlike '*ps1' which would match this name,
-        # treating the function as if it were a script file and falling back to Unknown.
+        # ps1 inside a name is not an extension
         function Invoke-Ps1Migration {
             [CmdletBinding()]
             param([string]$LogPath)
@@ -1307,7 +1121,6 @@ Describe 'Log rotation and component detection regressions' {
         Invoke-Ps1Migration -LogPath $logPath
 
         $line = & $script:GetLastLogLine -Path $logPath
-        # The component field must be the function name, not 'Unknown'
         $line | Should -Match 'component="Invoke-Ps1Migration"' `
             -Because 'a function whose name contains ps1 as a substring must use the function name, not Unknown (Fix #3)'
         $line | Should -Not -Match 'component="Unknown"' `
@@ -1315,12 +1128,6 @@ Describe 'Log rotation and component detection regressions' {
     }
 }
 
-# ============================================================
-# DESCRIBE 14 - Logger failure path: never throws, never recurses
-# A failure inside Write-Log is reported by Write-WitnessFailureLine: one
-# CMTrace Warning line appended straight to the log file, or to the error
-# stream when there is no usable log file.
-# ============================================================
 Describe 'Write-Log failure path' {
 
     It 'a failed rotation rename appends a Warning line to the same log and keeps existing content' {

@@ -78,7 +78,7 @@ Write-Log -Message 'That did not go well'       -Severity Error
 Write-Log -Message 'Operation completed cleanly' -Severity Success
 
 # Wrap up and trigger cleanup
-Write-LogFinal -Message 'Script finished.'
+Finalize-Log -Message 'Script finished.'
 ```
 
 Every call writes a CMTrace-formatted line to the log file and prints a color-coded line to the console. The component field fills itself from the call stack, so you rarely need to set it by hand.

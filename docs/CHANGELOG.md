@@ -1,5 +1,31 @@
 # Changelog
 
+## [2026.11.30.067] - Comments in the module, manifest, example and tests follow the comment rules
+Comments in the module, manifest, example and tests follow the comment rules
+
+Comments only, no code changes. The psm1 loses its file-description header and the [3], [12] and [13] fix references. The psd1 loses its header block and the comments that restated each key. Example-Usage.ps1 loses its section banners and Step labels. The main Pester suite loses its DESCRIBE banners, the fix-number and history notes, and the comments that restated the next line. Its help no longer cites the 11 code-review fixes. What remains in each file is a short lowercase note where the code alone does not say why, for example that 5.1 has no IsWindows variable, that only advanced functions pass preferences down, or that a read-only folder makes the rename fail. Finalize-Log, ConvertTo-WitnessRedactedText and Redaction.Tests.ps1 got the same treatment for their few comments.
+
+The manifest version moves to 2026.11.30.067, the slot of this entry.
+
+## [2026.11.30.066] - Write-LogFinal is now Finalize-Log, the closing pair to Initialize-Log
+Write-LogFinal is now Finalize-Log, the closing pair to Initialize-Log
+
+Public/Write-LogFinal.ps1 is renamed to Public/Finalize-Log.ps1 and the function with it. The psm1 loads the new file, the psd1 exports Finalize-Log in place of Write-LogFinal, and its two warning messages carry the new name. Behavior is unchanged: it writes the final entry and runs the once-per-session cleanup.
+
+Every reference in this repo moved with it: the main Pester suite, examples/Example-Usage.ps1, the help in Clear-LogFile and Resolve-WitnessLogPath, docs/README.md and docs/ARCHITECTURE.md. Callers in other projects still name Write-LogFinal and need the same change.
+
+Correction to slot 2026.11.30.065, which describes a version that was reverted before commit. The patterns did not move into the psm1 and no match timeout was added. What changed: ConvertTo-WitnessRedactedText builds its patterns inside the function on the first call and keeps them in module scope. The old header comment's content is in the function's help. The catch only records the failure, and after the try/catch the failure goes out through Write-WitnessFailureLine, guarded so a failure line cannot loop, and the function returns [REDACTION FAILED] instead of the raw text. tests/Redaction.Tests.ps1 covers that path with a pattern that times out on its input.
+
+## [2026.11.30.065] - ConvertTo-WitnessRedactedText follows the module's function contract
+ConvertTo-WitnessRedactedText follows the module's function contract
+
+The file was the only one in Private that built module state at file level, opened with a header comment carrying porting history, and had no failure path, so a regex exception went straight up into Write-Log.
+
+- The redaction patterns and the replacement text are module state, declared in DivergentCortex.Witness.psm1 with the rest of the module's state. Each pattern now has a two second match timeout, so a pathological input fails instead of hanging the logger.
+- The file holds only the function, with its help inside it, like every other Private file.
+- A failed redaction reports through Write-WitnessFailureLine with the exception type, line and message, and returns [REDACTION FAILED]. It never returns the unredacted text and never throws. A reentrancy flag stops the failure line, which is itself redacted, from reporting a second failure.
+- tests/Redaction.Tests.ps1 covers the failure path by swapping in a pattern that times out.
+
 ## [2026.11.23.064] - Stop publishing the _modules link, drop the standalone script from the docs
 ### Stop publishing the _modules link, drop the standalone script from the docs
 

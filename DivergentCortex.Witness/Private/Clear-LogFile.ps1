@@ -19,7 +19,7 @@ function Clear-LogFile {
     .DESCRIPTION
         Scans the target folder for *.log files whose LastWriteTime predates the
         MaxAgeDays cutoff and deletes them. Called automatically by Write-Log (once
-        per session, gated by the cleanup sentinel) and by Write-LogFinal. The shared
+        per session, gated by the cleanup sentinel) and by Finalize-Log. The shared
         sentinel ensures this never runs twice in one session.
 
     .PARAMETER LogFolder

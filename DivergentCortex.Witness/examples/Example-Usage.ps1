@@ -11,7 +11,7 @@
         Verbose, Debug)
       - A deliberate throw inside a try/catch, with the resulting ERROR entry showing
         the component (function name) and file:line where the failure occurred
-      - Write-LogFinal closing the session
+      - Finalize-Log closing the session
 
     The log file lands in examples/logs/ relative to this script.
 
@@ -26,9 +26,7 @@
 [CmdletBinding()]
 param()
 
-# ---------------------------------------------------------------------------
-# Helper load order: param block -> module import -> operational code
-# ---------------------------------------------------------------------------
+# module loads before any log call
 $ModuleManifest = Join-Path $PSScriptRoot '..' 'DivergentCortex.Witness.psd1'
 Import-Module $ModuleManifest -Force -ErrorAction Stop
 
@@ -36,10 +34,6 @@ $LogDir     = Join-Path $PSScriptRoot 'logs'
 $LogFile    = Join-Path $LogDir "Example-Usage_$(Get-Date -Format 'yyyyMMdd_HHmmss').log"
 
 Initialize-Log -LogFilePath $LogFile -ScriptName 'Example-Usage' -Version '1.0.0'
-
-# ---------------------------------------------------------------------------
-# Demo functions - each exercises one or more severity levels
-# ---------------------------------------------------------------------------
 
 function Get-WidgetInventory {
     <#
@@ -90,9 +84,7 @@ function Invoke-WidgetReorder {
     Write-Log -Message "Placing reorder: SKU=$SKU  Qty=$Quantity." -Severity Info
 
     try {
-        # This throw is intentional - it demonstrates the headline feature.
-        # The ERROR entry in the log will show this function name (Invoke-WidgetReorder)
-        # and the exact line number where the throw occurs.
+        # the error line shows this function and line
         if ($SKU -eq 'WGT-200') {
             throw "Reorder API rejected SKU '$SKU': item discontinued."
         }
@@ -116,7 +108,7 @@ function Test-WarehouseConnectivity {
 
     Write-Log -Message "Probing warehouse endpoint '$Endpoint'." -Severity Info
 
-    # Simulate a latency check - no real network call.
+    # simulated latency with no network call
     $simulatedLatencyMs = 38
     if ($simulatedLatencyMs -gt 100) {
         Write-Log -Message "Endpoint '$Endpoint' latency high: ${simulatedLatencyMs}ms." -Severity Warning
@@ -126,16 +118,11 @@ function Test-WarehouseConnectivity {
     }
 }
 
-# ---------------------------------------------------------------------------
-# Main orchestration
-# ---------------------------------------------------------------------------
-
 Write-Log -Message 'Example-Usage starting.' -Severity Info
 
-# Step 1: connectivity check
 Test-WarehouseConnectivity -Endpoint 'warehouse-api.example.internal'
 
-# Step 2: read inventory - exercises Info, Warning, Verbose, Debug, Success
+# verbose and debug stay hidden unless turned on
 $Global:VerboseLogfile  = $true
 $Global:VerboseConsole  = $true
 $Global:DebugLogfile    = $true
@@ -143,7 +130,7 @@ $Global:DebugConsole    = $true
 
 $inventory = Get-WidgetInventory -WarehouseId 'WH-01'
 
-# Step 3: reorder out-of-stock items - exercises Error (deliberate throw)
+# the out of stock item hits the error path
 $outOfStock = $inventory | Where-Object { $_.Status -eq 'OutOfStock' }
 foreach ($item in $outOfStock) {
     Invoke-WidgetReorder -SKU $item.SKU -Quantity 50
@@ -151,5 +138,5 @@ foreach ($item in $outOfStock) {
 
 Write-Log -Message 'Example-Usage finished.' -Severity Info
 
-# Write-LogFinal closes the session and runs log cleanup.
-Write-LogFinal -Message 'Session complete. Log cleanup scheduled.' -Severity Success
+# closes the session and runs cleanup
+Finalize-Log -Message 'Session complete. Log cleanup scheduled.' -Severity Success

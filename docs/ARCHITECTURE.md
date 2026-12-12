@@ -11,7 +11,7 @@ DivergentCortex.Witness/             The module, the only folder that ships
   Public/
     Write-Log.ps1                    Core CMTrace logger
     Initialize-Log.ps1               Session init + start banner
-    Write-LogFinal.ps1               Final entry + cleanup trigger
+    Finalize-Log.ps1                 Final entry + cleanup trigger
   Private/
     Get-PlatformContext.ps1          Cross-platform identity/context adapter
     Clear-LogFile.ps1                Age-based log cleanup
@@ -41,7 +41,7 @@ docs/                                README, ARCHITECTURE, CROSS-PLATFORM, INDEX
 .github/workflows/test.yml           Pester on Linux, macOS, Windows pwsh and Windows 5.1
 ```
 
-The manifest (`.psd1`) exports exactly three functions: `Write-Log`, `Initialize-Log`, `Write-LogFinal`. No cmdlets, variables, or aliases are exported. Everything under `Private/` is internal to the module and not accessible to consumers.
+The manifest (`.psd1`) exports exactly three functions: `Write-Log`, `Initialize-Log`, `Finalize-Log`. No cmdlets, variables, or aliases are exported. Everything under `Private/` is internal to the module and not accessible to consumers.
 
 ## Module loader
 
@@ -51,7 +51,7 @@ The manifest (`.psd1`) exports exactly three functions: `Write-Log`, `Initialize
 
 2. **Module-scope state initialization.** Declares `$script:WitnessLogFilePath` (set later by `Initialize-Log`), `$script:WitnessCleanupRan` (the once-per-session cleanup sentinel), and configuration defaults (`$script:WitnessMaxSizeMB`, `$script:WitnessMaxAgeDays`, etc.).
 
-3. **Dot-source load order.** Private helpers first, in dependency order starting with Get-PlatformContext, then public functions (Write-Log, Initialize-Log, Write-LogFinal). The loader names each file explicitly rather than globbing the folders.
+3. **Dot-source load order.** Private helpers first, in dependency order starting with Get-PlatformContext, then public functions (Write-Log, Initialize-Log, Finalize-Log). The loader names each file explicitly rather than globbing the folders.
 
 ## Get-PlatformContext: the platform adapter
 
@@ -104,9 +104,9 @@ Log cleanup (age-based deletion of old `.log` files) runs at most once per sessi
 The lifecycle:
 
 1. **Module load:** `$script:WitnessCleanupRan` is set to `$false` in the `.psm1` loader.
-2. **First trigger:** Either Write-Log's auto-cleanup (runs on the first write when `$script:WitnessAutoCleanup` is true) or Write-LogFinal's explicit cleanup, whichever fires first. Both check the sentinel, set it to `$true` before calling `Clear-LogFile`, and skip if already set.
+2. **First trigger:** Either Write-Log's auto-cleanup (runs on the first write when `$script:WitnessAutoCleanup` is true) or Finalize-Log's explicit cleanup, whichever fires first. Both check the sentinel, set it to `$true` before calling `Clear-LogFile`, and skip if already set.
 3. **Reset:** Calling `Initialize-Log` again resets the sentinel to `$false`. This allows a second session context (new log tree, new target directory) to get exactly one cleanup pass.
-4. **Invariant:** Write-LogFinal sets the sentinel to `$true` on all return paths, including early exits from path-resolution failures. No code path can leave the sentinel unset after Write-LogFinal has been invoked.
+4. **Invariant:** Finalize-Log sets the sentinel to `$true` on all return paths, including early exits from path-resolution failures. No code path can leave the sentinel unset after Finalize-Log has been invoked.
 
 `Clear-LogFile` itself is straightforward: it scans the log folder for `.log` files, deletes any older than `$MaxAgeDays` (default 7, overridable via `$Global:WriteLogMaxAgeDays`), and logs each deletion through Write-Log.
 
@@ -143,7 +143,7 @@ Field details:
 ## Secret redaction
 
 `Write-Log` passes `$Message` through the private `ConvertTo-WitnessRedactedText` before the
-CMTrace line and the console line are built, with no opt-in; `Write-LogFinal` goes through
+CMTrace line and the console line are built, with no opt-in; `Finalize-Log` goes through
 `Write-Log`. Credential-shaped text becomes `[REDACTED]`: GitHub classic and fine-grained
 tokens, AWS access key ids (including the vendor example key, an accepted false positive),
 Slack tokens, PEM private keys (header and body), inline `Bearer` headers, and credentials in

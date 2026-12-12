@@ -17,7 +17,7 @@ function Resolve-WitnessLogPath {
         =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=
 
     .DESCRIPTION
-        Shared by Write-Log and Write-LogFinal. Walks three resolution layers in order:
+        Shared by Write-Log and Finalize-Log. Walks three resolution layers in order:
 
           1. CallerResolved (explicit param or caller-scope value, passed in by
              the public function that already checked those layers).
