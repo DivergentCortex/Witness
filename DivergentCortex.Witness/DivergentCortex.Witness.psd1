@@ -1,3 +1,16 @@
+# =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=
+# -  Module: DivergentCortex.Invoke-Runspaces                       -
+# =                                                                 =
+# -  Created on:    04/23/2024                                      -
+# =  Author:        Curtis Leggett                                  =
+# -  Copyright:     2026 Divergent Cortex                           -
+# =  Organization:  Divergent Cortex                                =
+# -  Version:       2026.12.20.2237                                 -
+# =-=-                       =-=-=-=-=-=-=-=                     -=-=
+# -       Order is an illusion.                                     -
+# =                It began with the assumption,                    =
+# -                        that everything must take its turn.      -
+# =-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=
 @{
     RootModule           = 'DivergentCortex.Witness.psm1'
     ModuleVersion        = '2026.11.30.067'
